@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "time-series-app"
+version = "0.1.0"
+description = "Python time-series API with ClickHouse or InfluxDB backends"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn[standard]>=0.30.0",
+  "pydantic-settings>=2.4.0",
+  "clickhouse-connect>=0.7.0",
+  "influxdb-client>=1.45.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.2.0",
+  "httpx>=0.27.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/time_series_app"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+addopts = "-q"

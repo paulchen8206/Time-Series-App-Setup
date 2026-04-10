@@ -1,0 +1,16 @@
+# Python cache and bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environment
+.venv/
+
+# Test/cache tooling
+.pytest_cache/
+
+# Build/distribution metadata
+*.egg-info/
+
+# Environment files
+.env
