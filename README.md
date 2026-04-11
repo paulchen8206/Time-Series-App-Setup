@@ -164,9 +164,11 @@ uv run pytest
 - Add a dev dependency: `uv add --group dev <package>`
 - Update lockfile: `uv lock`
 
-## Continuous Data Generator
+## Continuous Data Generators
 
-Use the bundled script to generate synthetic points and continuously write them to the configured backend:
+### Time-Series (CPU / infrastructure metrics)
+
+Writes synthetic infrastructure metrics to `default.time_series_points`:
 
 ```bash
 uv run python scripts/generate_time_series.py
@@ -184,6 +186,62 @@ Example:
 
 ```bash
 uv run python scripts/generate_time_series.py --measurement cpu --interval 0.5 --batch-size 20 --hosts 10
+```
+
+### Appointment Booking Events
+
+Mimics an online appointment booking application. Writes lifecycle events
+(`booked`, `cancelled`, `rescheduled`, `completed`, `no_show`) to the
+dedicated `default.appointments` table in ClickHouse.
+
+Bootstrap the table first (if not auto-created by the script):
+
+```bash
+cat scripts/bootstrap_clickhouse.sql | docker exec -i ts-clickhouse clickhouse-client --multiquery
+```
+
+Then run the generator:
+
+```bash
+uv run python scripts/generate_appointments.py
+```
+
+Useful options:
+
+- `--interval 1.0` — seconds between writes
+- `--batch-size 5` — events per iteration
+- `--users 200` — size of the synthetic user pool
+- `--seed 42` — optional seed for reproducible output
+
+Example (high-throughput):
+
+```bash
+uv run python scripts/generate_appointments.py --interval 0.5 --batch-size 20 --users 500
+```
+
+**Table schema** (`default.appointments`):
+
+| Column | Type | Description |
+|---|---|---|
+| `event_time` | `DateTime64(3)` | When the event was recorded |
+| `appointment_id` | `String` | UUID for the booking |
+| `user_id` | `String` | Synthetic user identifier |
+| `status` | `LowCardinality(String)` | `booked` / `cancelled` / `rescheduled` / `completed` / `no_show` |
+| `service` | `LowCardinality(String)` | `consultation` / `checkup` / `follow_up` / `vaccination` / `lab_test` |
+| `provider` | `String` | Assigned provider name |
+| `location` | `LowCardinality(String)` | Clinic / branch / telehealth |
+| `channel` | `LowCardinality(String)` | `web` / `mobile_app` / `phone` / `walk_in` |
+| `scheduled_at` | `DateTime64(3)` | When the appointment is scheduled for |
+| `duration_min` | `UInt16` | Appointment duration in minutes |
+| `wait_days` | `Int16` | Days from booking to appointment |
+
+Example query in DBeaver or Grafana:
+
+```sql
+SELECT status, service, count() AS cnt
+FROM default.appointments
+GROUP BY status, service
+ORDER BY cnt DESC;
 ```
 
 ## Example Requests
