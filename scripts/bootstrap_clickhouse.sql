@@ -76,3 +76,75 @@ CREATE TABLE IF NOT EXISTS default.amazon_delivery_iot
 )
 ENGINE = MergeTree
 ORDER BY (event_time, status, delivery_id);
+
+-- OpenTelemetry logs table (grafana-clickhouse-datasource "Simple ClickHouse OTel Dashboard").
+CREATE TABLE IF NOT EXISTS default.otel_logs
+(
+    Timestamp          DateTime64(9) CODEC(Delta, ZSTD(1)),
+    TraceId            String CODEC(ZSTD(1)),
+    SpanId             String CODEC(ZSTD(1)),
+    TraceFlags         UInt32,
+    SeverityText       LowCardinality(String) CODEC(ZSTD(1)),
+    SeverityNumber     UInt8,
+    ServiceName        LowCardinality(String) CODEC(ZSTD(1)),
+    Body               String CODEC(ZSTD(1)),
+    ResourceSchemaUrl  String CODEC(ZSTD(1)),
+    ResourceAttributes Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    ScopeSchemaUrl     String CODEC(ZSTD(1)),
+    ScopeName          String CODEC(ZSTD(1)),
+    ScopeVersion       String CODEC(ZSTD(1)),
+    ScopeAttributes    Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    LogAttributes      Map(LowCardinality(String), String) CODEC(ZSTD(1))
+)
+ENGINE = MergeTree
+PARTITION BY toDate(Timestamp)
+ORDER BY (ServiceName, SeverityText, toUnixTimestamp(Timestamp), TraceId);
+
+-- OpenTelemetry traces table.
+CREATE TABLE IF NOT EXISTS default.otel_traces
+(
+    Timestamp          DateTime64(9) CODEC(Delta, ZSTD(1)),
+    TraceId            String CODEC(ZSTD(1)),
+    SpanId             String CODEC(ZSTD(1)),
+    ParentSpanId       String CODEC(ZSTD(1)),
+    TraceState         String CODEC(ZSTD(1)),
+    SpanName           LowCardinality(String) CODEC(ZSTD(1)),
+    SpanKind           LowCardinality(String) CODEC(ZSTD(1)),
+    ServiceName        LowCardinality(String) CODEC(ZSTD(1)),
+    ResourceAttributes Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    ScopeName          String CODEC(ZSTD(1)),
+    ScopeVersion       String CODEC(ZSTD(1)),
+    SpanAttributes     Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    Duration           UInt64 CODEC(ZSTD(1)),
+    StatusCode         LowCardinality(String) CODEC(ZSTD(1)),
+    StatusMessage      String CODEC(ZSTD(1)),
+    `Events.Timestamp` Array(DateTime64(9)) CODEC(ZSTD(1)),
+    `Events.Name`      Array(LowCardinality(String)) CODEC(ZSTD(1)),
+    `Events.Attributes` Array(Map(LowCardinality(String), String)) CODEC(ZSTD(1)),
+    `Links.TraceId`    Array(String) CODEC(ZSTD(1)),
+    `Links.SpanId`     Array(String) CODEC(ZSTD(1)),
+    `Links.TraceState` Array(String) CODEC(ZSTD(1)),
+    `Links.Attributes` Array(Map(LowCardinality(String), String)) CODEC(ZSTD(1))
+)
+ENGINE = MergeTree
+PARTITION BY toDate(Timestamp)
+ORDER BY (ServiceName, SpanName, toUnixTimestamp(Timestamp), TraceId, SpanId);
+
+-- Lookup table used by the Trace Details panel (min/max span time per trace).
+CREATE TABLE IF NOT EXISTS default.otel_traces_trace_id_ts
+(
+    TraceId String CODEC(ZSTD(1)),
+    Start   DateTime64(9) CODEC(Delta, ZSTD(1)),
+    End     DateTime64(9) CODEC(Delta, ZSTD(1))
+)
+ENGINE = MergeTree
+ORDER BY (TraceId, toUnixTimestamp(Start));
+
+-- Materialized view that keeps otel_traces_trace_id_ts in sync.
+CREATE MATERIALIZED VIEW IF NOT EXISTS default.otel_traces_trace_id_ts_mv
+TO default.otel_traces_trace_id_ts
+AS SELECT
+    TraceId,
+    Timestamp                                     AS Start,
+    addNanoseconds(Timestamp, toInt64(Duration))  AS End
+FROM default.otel_traces;

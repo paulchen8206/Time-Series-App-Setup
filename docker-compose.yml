@@ -87,6 +87,7 @@ services:
       python scripts/generate_appointments.py --interval 1.0 --batch-size 5 --users 200 &
       python scripts/generate_streaming_logs.py --interval 1.0 --batch-size 10 --flink-jobs 4 --spark-apps 4 --region us-east --minio-endpoint http://minio:9000 --minio-access-key $$MINIO_ROOT_USER --minio-secret-key $$MINIO_ROOT_PASSWORD --bucket streaming-logs --prefix streaming_app_logs &
       python scripts/generate_amazon_delivery_iot.py --interval 1.0 --batch-size 8 --deliveries 300 --vehicles 120 --drivers 160 --routes 60 --region us-east &
+      python scripts/generate_otel.py --interval 1.0 --batch-size 5 --traces-per-batch 3 &
       wait"
 
   spark-streaming:
