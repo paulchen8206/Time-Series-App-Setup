@@ -1,6 +1,6 @@
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:24.8
+    image: clickhouse/clickhouse-server:24.8@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b
     container_name: ts-clickhouse
     ports:
       - "8123:8123"
@@ -17,6 +17,19 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  minio:
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z@sha256:1dce27c494a16bae114774f1cec295493f3613142713130c2d22dd5696be6ad3
+    container_name: ts-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9100:9000"
+      - "9101:9001"
+    volumes:
+      - minio_data:/data
 
   fastapi:
     build:
@@ -50,6 +63,8 @@ services:
     depends_on:
       clickhouse:
         condition: service_healthy
+      minio:
+        condition: service_started
     environment:
       TS_BACKEND: clickhouse
       TS_CLICKHOUSE_HOST: clickhouse
@@ -57,6 +72,8 @@ services:
       TS_CLICKHOUSE_DATABASE: default
       TS_CLICKHOUSE_USERNAME: default
       TS_CLICKHOUSE_PASSWORD: ""
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
     read_only: true
     tmpfs:
       - /tmp
@@ -68,12 +85,43 @@ services:
       sh -c "
       python scripts/generate_time_series.py --measurement cpu --interval 1.0 --batch-size 5 --hosts 3 --region us-east &
       python scripts/generate_appointments.py --interval 1.0 --batch-size 5 --users 200 &
-      python scripts/generate_streaming_logs.py --interval 1.0 --batch-size 10 --flink-jobs 4 --spark-apps 4 --region us-east &
+      python scripts/generate_streaming_logs.py --interval 1.0 --batch-size 10 --flink-jobs 4 --spark-apps 4 --region us-east --minio-endpoint http://minio:9000 --minio-access-key $$MINIO_ROOT_USER --minio-secret-key $$MINIO_ROOT_PASSWORD --bucket streaming-logs --prefix streaming_app_logs &
       python scripts/generate_amazon_delivery_iot.py --interval 1.0 --batch-size 8 --deliveries 300 --vehicles 120 --drivers 160 --routes 60 --region us-east &
       wait"
 
+  spark-streaming:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: ts-spark-streaming
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    environment:
+      TS_CLICKHOUSE_HOST: clickhouse
+      TS_CLICKHOUSE_PORT: 8123
+      TS_CLICKHOUSE_DATABASE: default
+      TS_CLICKHOUSE_USERNAME: default
+      TS_CLICKHOUSE_PASSWORD: ""
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_BUCKET: streaming-logs
+      MINIO_LOG_PREFIX: streaming_app_logs
+      SPARK_SINK_TABLE: streaming_app_logs
+    volumes:
+      - ./scripts:/opt/app/scripts:ro
+    command: >
+      /opt/spark/bin/spark-submit
+      --master local[*]
+      --conf spark.jars.ivy=/tmp/.ivy2
+      --packages org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262
+      /opt/app/scripts/spark_minio_to_clickhouse.py
+
   grafana:
-    image: grafana/grafana:11.2.0
+    image: grafana/grafana:11.2.0@sha256:408afb9726de5122b00a2576763a8a57a3c86d5b0eff5305bc994ceb3eb96c3f
     container_name: ts-grafana
     depends_on:
       - clickhouse
@@ -88,7 +136,7 @@ services:
       - ./grafana/provisioning:/etc/grafana/provisioning
 
   influxdb:
-    image: influxdb:2.7
+    image: influxdb:2.7@sha256:d20f6e4394e50af81453a8c86f28fcc5f9b0a9cace8f1e017c61466f9ad49941
     container_name: ts-influxdb
     profiles: ["influx"]
     ports:
@@ -105,5 +153,6 @@ services:
 
 volumes:
   clickhouse_data:
+  minio_data:
   grafana_data:
   influxdb_data:

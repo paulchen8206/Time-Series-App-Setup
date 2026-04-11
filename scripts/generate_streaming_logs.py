@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
-"""Generate synthetic Flink/Spark application logs and continuously ingest them."""
+"""Generate synthetic Flink/Spark application logs and continuously write to MinIO."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import random
 import signal
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-import clickhouse_connect
+import boto3
+from botocore.client import Config
+from botocore.exceptions import ClientError
 
 # Allow running from the repository root without requiring editable install.
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
-
-from time_series_app.config import settings
 
 FLINK_LEVELS = ["INFO", "INFO", "INFO", "WARN", "ERROR"]
 SPARK_LEVELS = ["INFO", "INFO", "WARN", "WARN", "ERROR"]
@@ -158,53 +160,40 @@ def _build_points(
     return points
 
 
-_TABLE = "streaming_app_logs"
-_COLUMNS = [
-    "event_time",
-    "source",
-    "application",
-    "cluster",
-    "region",
-    "log_level",
-    "event",
-    "status",
-    "records_in",
-    "records_out",
-    "lag_ms",
-    "input_rows",
-    "output_rows",
-    "duration_ms",
-    "active_executors",
-    "operator_parallelism",
-]
-
-
-def _ensure_table(client: clickhouse_connect.driver.Client) -> None:
-    client.command(
-        """
-        CREATE TABLE IF NOT EXISTS default.streaming_app_logs
-        (
-            event_time            DateTime64(3),
-            source                LowCardinality(String),
-            application           String,
-            cluster               String,
-            region                LowCardinality(String),
-            log_level             LowCardinality(String),
-            event                 String,
-            status                LowCardinality(String),
-            records_in            UInt64,
-            records_out           UInt64,
-            lag_ms                UInt32,
-            input_rows            UInt64,
-            output_rows           UInt64,
-            duration_ms           UInt32,
-            active_executors      UInt16,
-            operator_parallelism  UInt16
-        )
-        ENGINE = MergeTree
-        ORDER BY (event_time, source, application)
-        """
+def _build_s3_client(endpoint: str, access_key: str, secret_key: str):
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        config=Config(s3={"addressing_style": "path"}),
+        region_name="us-east-1",
     )
+
+
+def _ensure_bucket(client, bucket: str) -> None:
+    try:
+        client.head_bucket(Bucket=bucket)
+    except ClientError:
+        client.create_bucket(Bucket=bucket)
+
+
+def _write_batch_to_minio(client, bucket: str, prefix: str, points: list[dict[str, object]]) -> int:
+    now = datetime.now(timezone.utc)
+    key = (
+        f"{prefix}/year={now.year:04d}/month={now.month:02d}/day={now.day:02d}/"
+        f"hour={now.hour:02d}/batch-{now.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex}.json"
+    )
+
+    normalized = []
+    for point in points:
+        row = point.copy()
+        row["event_time"] = row["event_time"].isoformat()
+        normalized.append(row)
+
+    body = "\n".join(json.dumps(item, separators=(",", ":")) for item in normalized)
+    client.put_object(Bucket=bucket, Key=key, Body=body.encode("utf-8"), ContentType="application/json")
+    return len(normalized)
 
 
 def parse_args() -> argparse.Namespace:
@@ -236,6 +225,15 @@ def parse_args() -> argparse.Namespace:
         help="Number of synthetic Spark applications (default: 4)",
     )
     parser.add_argument("--region", default="us-east", help="Region tag value")
+    parser.add_argument("--minio-endpoint", default="http://localhost:9100", help="MinIO endpoint URL")
+    parser.add_argument("--minio-access-key", default="minioadmin", help="MinIO access key")
+    parser.add_argument("--minio-secret-key", default="minioadmin", help="MinIO secret key")
+    parser.add_argument("--bucket", default="streaming-logs", help="MinIO bucket name")
+    parser.add_argument(
+        "--prefix",
+        default="streaming_app_logs",
+        help="Object key prefix under bucket for streaming log files",
+    )
     parser.add_argument(
         "--seed",
         type=int,
@@ -264,25 +262,23 @@ def main() -> int:
     if args.seed is not None:
         random.seed(args.seed)
 
+    endpoint = args.minio_endpoint
+    access_key = args.minio_access_key
+    secret_key = args.minio_secret_key
+    bucket = args.bucket
+    prefix = args.prefix
+
     try:
-        client = clickhouse_connect.get_client(
-            host=settings.clickhouse_host,
-            port=settings.clickhouse_port,
-            username=settings.clickhouse_username,
-            password=settings.clickhouse_password,
-            database=settings.clickhouse_database,
-        )
-        client.command("SELECT 1")
+        s3_client = _build_s3_client(endpoint, access_key, secret_key)
+        _ensure_bucket(s3_client, bucket)
     except Exception as exc:
         print(
-            "Failed to connect to ClickHouse. "
-            "Check TS_CLICKHOUSE_* settings and container status.\n"
+            "Failed to connect to MinIO. "
+            "Check endpoint/credentials/container status.\n"
             f"Error: {exc}",
             file=sys.stderr,
         )
         return 1
-
-    _ensure_table(client)
 
     flink_jobs = [f"flink-job-{i:02d}" for i in range(1, args.flink_jobs + 1)]
     spark_apps = [f"spark-app-{i:02d}" for i in range(1, args.spark_apps + 1)]
@@ -301,7 +297,8 @@ def main() -> int:
     print(
         "Starting streaming logs generator "
         f"(interval={args.interval}s, batch_size={args.batch_size}, "
-        f"flink_jobs={args.flink_jobs}, spark_apps={args.spark_apps})."
+        f"flink_jobs={args.flink_jobs}, spark_apps={args.spark_apps}, "
+        f"minio={endpoint}/{bucket}/{prefix})."
     )
 
     while not stop:
@@ -313,9 +310,7 @@ def main() -> int:
             flink_state=flink_state,
             spark_state=spark_state,
         )
-        rows = [tuple(point[column] for column in _COLUMNS) for point in points]
-        client.insert(_TABLE, rows, column_names=_COLUMNS)
-        inserted = len(rows)
+        inserted = _write_batch_to_minio(s3_client, bucket=bucket, prefix=prefix, points=points)
         total_inserted += inserted
         print(
             f"{datetime.now(timezone.utc).isoformat()} "

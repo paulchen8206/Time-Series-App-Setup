@@ -23,6 +23,10 @@ graph TD
             G3[generate_streaming_logs.py]
             G4[generate_amazon_delivery_iot.py]
         end
+
+        subgraph StreamIngest["Container: spark-streaming"]
+          S1[Spark Structured Streaming]
+        end
     end
 
     subgraph Storage["Storage Layer  (pluggable via TS_BACKEND)"]
@@ -33,6 +37,10 @@ graph TD
     subgraph Databases["Databases  (Docker)"]
         H[(ClickHouse\nport 8123 / 9000)]
         K[(InfluxDB\nport 8086)]
+    end
+
+    subgraph ObjectStore["Object Storage"]
+      M[(MinIO\nport 9100 API / 9101 Console)]
     end
 
     subgraph Observability
@@ -52,8 +60,11 @@ graph TD
 
     G1 -->|direct insert| H
     G2 -->|direct insert| H
-    G3 -->|direct insert| H
+    G3 -->|JSON object logs| M
     G4 -->|direct insert| H
+
+    S1 -->|read stream| M
+    S1 -->|transform + sink| H
 
     F -->|HTTP| H
     I -->|HTTP| K
@@ -73,6 +84,7 @@ graph TD
 - `src/time_series_app/storage/` backend adapters
 - `docker-compose.yml` local DB services
 - `Dockerfile` image for `fastapi` and `data-generator` services
+- `Dockerfile.spark` image for Spark streaming ingestion service
 - `scripts/bootstrap_clickhouse.sql` ClickHouse DDL for all source tables
 - `.env.example` environment template
 
@@ -94,20 +106,26 @@ uv sync --group dev
 
 ### 2) Start the containerized stack (recommended)
 
-Start everything (ClickHouse, FastAPI, all data generators, Grafana):
+Start everything (ClickHouse, MinIO, FastAPI, data generators, Spark ingestion, Grafana):
 
 ```bash
-docker compose up -d --build clickhouse fastapi data-generator grafana
+docker compose up -d --build clickhouse minio fastapi data-generator spark-streaming grafana
 ```
 
 This starts:
 
 - `ts-fastapi` on <http://127.0.0.1:8000>
+- `ts-minio` object store:
+  - API: <http://localhost:9100>
+  - Console: <http://localhost:9101>
+  - Username: `minioadmin`
+  - Password: `minioadmin`
 - `ts-data-generator` to continuously generate all ClickHouse source data:
   - infrastructure metrics (`time_series_points`)
   - appointments (`appointments`)
-  - streaming logs (`streaming_app_logs`)
+  - streaming logs to MinIO bucket `streaming-logs` (`streaming_app_logs/` prefix)
   - Amazon freight IoT (`amazon_delivery_iot`)
+- `ts-spark-streaming` to ingest MinIO log stream, transform, and sink into `default.streaming_app_logs`
 - `ts-grafana` on <http://localhost:3000>
 
 ### 3) Optional: start services individually
@@ -278,8 +296,10 @@ uv run python scripts/generate_appointments.py --interval 0.5 --batch-size 20 --
 
 ### Flink and Spark Application Logs
 
-Generates synthetic application logs for streaming jobs and writes them to
-the dedicated `default.streaming_app_logs` table.
+Generates synthetic application logs for streaming jobs and writes JSON files
+to MinIO object storage (`streaming-logs/streaming_app_logs/...`). Spark
+Structured Streaming ingests those files and sinks transformed rows into the
+dedicated `default.streaming_app_logs` ClickHouse table.
 
 Run the generator:
 
@@ -294,12 +314,17 @@ Useful options:
 - `--flink-jobs 4` - number of synthetic Flink jobs
 - `--spark-apps 4` - number of synthetic Spark applications
 - `--region us-east` - region tag
+- `--minio-endpoint http://localhost:9100` - MinIO endpoint
+- `--minio-access-key minioadmin` - MinIO access key
+- `--minio-secret-key minioadmin` - MinIO secret key
+- `--bucket streaming-logs` - MinIO bucket name
+- `--prefix streaming_app_logs` - MinIO key prefix
 - `--seed 42` - optional seed for reproducible output
 
 Example:
 
 ```bash
-uv run python scripts/generate_streaming_logs.py --interval 0.5 --batch-size 20 --flink-jobs 6 --spark-apps 8
+uv run python scripts/generate_streaming_logs.py --interval 0.5 --batch-size 20 --flink-jobs 6 --spark-apps 8 --minio-endpoint http://localhost:9100 --minio-access-key minioadmin --minio-secret-key minioadmin --bucket streaming-logs --prefix streaming_app_logs
 ```
 
 Example query for Flink logs:

@@ -1,0 +1,1 @@
+FROM apache/spark:3.5.2@sha256:6c3e5524f6f33775b0b4f7c44b90f19ea426d524bbb19bdf7edcd10e3513d945
