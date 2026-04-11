@@ -6,16 +6,9 @@ A starter backend project for time-series ingestion and querying.
 
 ```mermaid
 graph TD
+    %% ── Tier 1: entry points & raw data producers ──────────────────────────
     subgraph Clients
         A[curl / HTTP client]
-    end
-
-    subgraph APILayer["Time Series API Layer"]
-        subgraph API["FastAPI  (port 8000)"]
-            C[POST /points]
-            D[GET /series/:measurement]
-            E[GET /health]
-        end
     end
 
     subgraph App["Source System Layer"]
@@ -27,6 +20,20 @@ graph TD
         end
     end
 
+    %% ── Tier 2: API serving & object staging ────────────────────────────────
+    subgraph APILayer["Time Series API Layer"]
+        subgraph API["FastAPI  (port 8000)"]
+            C[POST /points]
+            D[GET /series/:measurement]
+            E[GET /health]
+        end
+    end
+
+    subgraph ObjectStore["Object Storage"]
+        M[(MinIO\nport 9100 API / 9101 Console)]
+    end
+
+    %% ── Tier 3: stream processing & pluggable storage adapters ──────────────
     subgraph Transform["Transformation Layer"]
         subgraph StreamIngest["Container: spark-streaming"]
           S1[Spark Structured Streaming]
@@ -38,19 +45,23 @@ graph TD
         I[InfluxBackend]
     end
 
+    %% ── Tier 4: databases ───────────────────────────────────────────────────
     subgraph Databases["Databases  (Docker)"]
         H[(ClickHouse\nport 8123 / 9000)]
         K[(InfluxDB\nport 8086)]
     end
 
-    subgraph ObjectStore["Object Storage"]
-      M[(MinIO\nport 9100 API / 9101 Console)]
-    end
-
+    %% ── Tier 5: observability ───────────────────────────────────────────────
     subgraph Observability["Observability Layer"]
         J[Grafana\nport 3000]
     end
 
+    %% ── Invisible links to pin same-tier items side by side ─────────────────
+    A ~~~ G1
+    C ~~~ M
+    S1 ~~~ F
+
+    %% ── Data-flow edges ─────────────────────────────────────────────────────
     A -->|write / read| C
     A -->|write / read| D
     A -->|write / read| E
@@ -73,6 +84,53 @@ graph TD
     F -->|HTTP| H
     I -->|HTTP| K
     J -->|ClickHouse datasource\nHTTP port 8123| H
+```
+
+## Data Flow
+
+```mermaid
+flowchart LR
+    %% ── Sources ─────────────────────────────────────────────────────────────
+    HTTP["HTTP Client\n(curl / app)"]
+    GT["generate_time_series.py"]
+    GA["generate_appointments.py"]
+    GSL["generate_streaming_logs.py"]
+    GIOT["generate_amazon_delivery_iot.py"]
+
+    %% ── Staging ─────────────────────────────────────────────────────────────
+    MINIO[("MinIO\nObject Storage")]
+
+    %% ── Processing ──────────────────────────────────────────────────────────
+    SPARK["Spark Structured Streaming"]
+    FASTAPI["FastAPI\n:8000"]
+    CHBACK["ClickHouseBackend"]
+
+    %% ── Sink ─────────────────────────────────────────────────────────────────
+    TS_TBL[("time_series_points")]
+    AP_TBL[("appointments")]
+    SL_TBL[("streaming_app_logs")]
+    IOT_TBL[("amazon_delivery_iot")]
+
+    %% ── Observability ────────────────────────────────────────────────────────
+    GRAFANA["Grafana\n:3000"]
+
+    %% ── Edges ────────────────────────────────────────────────────────────────
+    GT     -->|"batch rows\ninfra metrics"| TS_TBL
+    GA     -->|"batch rows\nbooking events"| AP_TBL
+    GIOT   -->|"batch rows\nIoT telemetry"| IOT_TBL
+
+    GSL    -->|"JSON log objects\nper batch"| MINIO
+    MINIO  -->|"S3A stream read"| SPARK
+    SPARK  -->|"parsed + typed rows\nHTTP JSONEachRow"| SL_TBL
+
+    HTTP   -->|"POST /points\nGET /series/:m"| FASTAPI
+    FASTAPI -->|"adapter call"| CHBACK
+    CHBACK  -->|"HTTP :8123\nINSERT / SELECT"| TS_TBL
+
+    TS_TBL  -->|"SQL query\nHTTP :8123"| GRAFANA
+    AP_TBL  -->|"SQL query"| GRAFANA
+    SL_TBL  -->|"SQL query"| GRAFANA
+    IOT_TBL -->|"SQL query"| GRAFANA
 ```
 
 ## Stack
