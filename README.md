@@ -10,7 +10,7 @@ graph TD
         A[curl / HTTP client]
     end
 
-    subgraph APILayer["ClickHouse API Layer"]
+    subgraph APILayer["Time Series API Layer"]
         subgraph API["FastAPI  (port 8000)"]
             C[POST /points]
             D[GET /series/:measurement]
@@ -87,7 +87,7 @@ graph TD
 - `src/time_series_app/main.py` API entrypoint
 - `src/time_series_app/storage/` backend adapters
 - `docker-compose.yml` local DB services
-- `Dockerfile` image for `fastapi` (ClickHouse API Layer) and `data-generator` (Source System Layer) services
+- `Dockerfile` image for `fastapi` (Time Series API Layer) and `data-generator` (Source System Layer) services
 - `Dockerfile.spark` image for the `spark-streaming` Transformation layer service
 - `scripts/bootstrap_clickhouse.sql` ClickHouse DDL for all source tables
 - `.env.example` environment template
@@ -110,7 +110,7 @@ uv sync --group dev
 
 ### 2) Start the containerized stack (recommended)
 
-Start everything (ClickHouse, MinIO, ClickHouse API Layer FastAPI, Source System layer generators, Transformation layer Spark ingestion, Grafana):
+Start everything (ClickHouse, MinIO, Time Series API Layer FastAPI, Source System layer generators, Transformation layer Spark ingestion, Grafana):
 
 ```bash
 docker compose up -d --build clickhouse minio fastapi data-generator spark-streaming grafana
@@ -118,7 +118,7 @@ docker compose up -d --build clickhouse minio fastapi data-generator spark-strea
 
 This starts:
 
-- `ts-fastapi` (ClickHouse API Layer) on <http://127.0.0.1:8000>
+- `ts-fastapi` (Time Series API Layer) on <http://127.0.0.1:8000>
 - `ts-minio` object store:
   - API: <http://localhost:9100>
   - Console: <http://localhost:9101>
