@@ -10,20 +10,24 @@ graph TD
         A[curl / HTTP client]
     end
 
-    subgraph App["Application Layer"]
+    subgraph APILayer["ClickHouse API Layer"]
         subgraph API["FastAPI  (port 8000)"]
             C[POST /points]
             D[GET /series/:measurement]
             E[GET /health]
         end
+    end
 
+    subgraph App["Source System Layer"]
         subgraph Generator["Container: data-generator"]
             G1[generate_time_series.py]
             G2[generate_appointments.py]
             G3[generate_streaming_logs.py]
             G4[generate_amazon_delivery_iot.py]
         end
+    end
 
+    subgraph Transform["Transformation Layer"]
         subgraph StreamIngest["Container: spark-streaming"]
           S1[Spark Structured Streaming]
         end
@@ -43,7 +47,7 @@ graph TD
       M[(MinIO\nport 9100 API / 9101 Console)]
     end
 
-    subgraph Observability
+    subgraph Observability["Observability Layer"]
         J[Grafana\nport 3000]
     end
 
@@ -83,8 +87,8 @@ graph TD
 - `src/time_series_app/main.py` API entrypoint
 - `src/time_series_app/storage/` backend adapters
 - `docker-compose.yml` local DB services
-- `Dockerfile` image for `fastapi` and `data-generator` services
-- `Dockerfile.spark` image for Spark streaming ingestion service
+- `Dockerfile` image for `fastapi` (ClickHouse API Layer) and `data-generator` (Source System Layer) services
+- `Dockerfile.spark` image for the `spark-streaming` Transformation layer service
 - `scripts/bootstrap_clickhouse.sql` ClickHouse DDL for all source tables
 - `.env.example` environment template
 
@@ -106,7 +110,7 @@ uv sync --group dev
 
 ### 2) Start the containerized stack (recommended)
 
-Start everything (ClickHouse, MinIO, FastAPI, data generators, Spark ingestion, Grafana):
+Start everything (ClickHouse, MinIO, ClickHouse API Layer FastAPI, Source System layer generators, Transformation layer Spark ingestion, Grafana):
 
 ```bash
 docker compose up -d --build clickhouse minio fastapi data-generator spark-streaming grafana
@@ -114,18 +118,18 @@ docker compose up -d --build clickhouse minio fastapi data-generator spark-strea
 
 This starts:
 
-- `ts-fastapi` on <http://127.0.0.1:8000>
+- `ts-fastapi` (ClickHouse API Layer) on <http://127.0.0.1:8000>
 - `ts-minio` object store:
   - API: <http://localhost:9100>
   - Console: <http://localhost:9101>
   - Username: `minioadmin`
   - Password: `minioadmin`
-- `ts-data-generator` to continuously generate all ClickHouse source data:
+- `ts-data-generator` (Source System layer) to continuously generate all ClickHouse source data:
   - infrastructure metrics (`time_series_points`)
   - appointments (`appointments`)
   - streaming logs to MinIO bucket `streaming-logs` (`streaming_app_logs/` prefix)
   - Amazon freight IoT (`amazon_delivery_iot`)
-- `ts-spark-streaming` to ingest MinIO log stream, transform, and sink into `default.streaming_app_logs`
+- `ts-spark-streaming` (Transformation layer) to ingest MinIO log stream, transform, and sink into `default.streaming_app_logs`
 - `ts-grafana` on <http://localhost:3000>
 
 ### 3) Optional: start services individually
@@ -298,7 +302,7 @@ uv run python scripts/generate_appointments.py --interval 0.5 --batch-size 20 --
 
 Generates synthetic application logs for streaming jobs and writes JSON files
 to MinIO object storage (`streaming-logs/streaming_app_logs/...`). Spark
-Structured Streaming ingests those files and sinks transformed rows into the
+Structured Streaming in the Transformation layer ingests those files and sinks transformed rows into the
 dedicated `default.streaming_app_logs` ClickHouse table.
 
 Run the generator:
