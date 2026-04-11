@@ -26,3 +26,53 @@ CREATE TABLE IF NOT EXISTS default.appointments
 )
 ENGINE = MergeTree
 ORDER BY (event_time, status);
+
+-- Streaming application logs from Flink and Spark jobs.
+CREATE TABLE IF NOT EXISTS default.streaming_app_logs
+(
+    event_time            DateTime64(3),
+    source                LowCardinality(String), -- flink | spark
+    application           String,                 -- flink job or spark app identifier
+    cluster               String,
+    region                LowCardinality(String),
+    log_level             LowCardinality(String), -- INFO | WARN | ERROR
+    event                 String,
+    status                LowCardinality(String), -- healthy | degraded
+    records_in            UInt64,
+    records_out           UInt64,
+    lag_ms                UInt32,
+    input_rows            UInt64,
+    output_rows           UInt64,
+    duration_ms           UInt32,
+    active_executors      UInt16,
+    operator_parallelism  UInt16
+)
+ENGINE = MergeTree
+ORDER BY (event_time, source, application);
+
+-- Amazon freight delivery IoT fleet telemetry and delivery status events.
+CREATE TABLE IF NOT EXISTS default.amazon_delivery_iot
+(
+    event_time          DateTime64(3),
+    delivery_id         String,
+    fleet_vehicle_id    String,
+    driver_id           String,
+    route_id            String,
+    status              LowCardinality(String), -- created | dispatched | in_transit | at_stop | out_for_delivery | delivered | delayed | failed
+    package_count       UInt16,
+    weight_kg           Float32,
+    temperature_c       Float32,
+    speed_kmh           Float32,
+    fuel_pct            Float32,
+    battery_pct         Float32,
+    latitude            Float64,
+    longitude           Float64,
+    eta_minutes         UInt16,
+    delay_minutes       UInt16,
+    region              LowCardinality(String),
+    hub                 LowCardinality(String),
+    weather             LowCardinality(String),
+    signal_strength_dbm Int16
+)
+ENGINE = MergeTree
+ORDER BY (event_time, status, delivery_id);

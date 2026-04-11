@@ -12,6 +12,65 @@ services:
       CLICKHOUSE_SKIP_USER_SETUP: "1"
     volumes:
       - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  fastapi:
+    build:
+      context: .
+    container_name: ts-fastapi
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      TS_BACKEND: clickhouse
+      TS_CLICKHOUSE_HOST: clickhouse
+      TS_CLICKHOUSE_PORT: 8123
+      TS_CLICKHOUSE_DATABASE: default
+      TS_CLICKHOUSE_USERNAME: default
+      TS_CLICKHOUSE_PASSWORD: ""
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: uvicorn app:app --host 0.0.0.0 --port 8000
+
+  data-generator:
+    build:
+      context: .
+    container_name: ts-data-generator
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      TS_BACKEND: clickhouse
+      TS_CLICKHOUSE_HOST: clickhouse
+      TS_CLICKHOUSE_PORT: 8123
+      TS_CLICKHOUSE_DATABASE: default
+      TS_CLICKHOUSE_USERNAME: default
+      TS_CLICKHOUSE_PASSWORD: ""
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: >
+      sh -c "
+      python scripts/generate_time_series.py --measurement cpu --interval 1.0 --batch-size 5 --hosts 3 --region us-east &
+      python scripts/generate_appointments.py --interval 1.0 --batch-size 5 --users 200 &
+      python scripts/generate_streaming_logs.py --interval 1.0 --batch-size 10 --flink-jobs 4 --spark-apps 4 --region us-east &
+      python scripts/generate_amazon_delivery_iot.py --interval 1.0 --batch-size 8 --deliveries 300 --vehicles 120 --drivers 160 --routes 60 --region us-east &
+      wait"
 
   grafana:
     image: grafana/grafana:11.2.0

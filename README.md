@@ -8,39 +8,55 @@ A starter backend project for time-series ingestion and querying.
 graph TD
     subgraph Clients
         A[curl / HTTP client]
-        B[Data Generator\nscripts/generate_time_series.py]
     end
 
-    subgraph API["FastAPI  (port 8000)"]
-        C[POST /points]
-        D[GET /series/:measurement]
-        E[GET /health]
+    subgraph App["Application Layer"]
+        subgraph API["FastAPI  (port 8000)"]
+            C[POST /points]
+            D[GET /series/:measurement]
+            E[GET /health]
+        end
+
+        subgraph Generator["Container: data-generator"]
+            G1[generate_time_series.py]
+            G2[generate_appointments.py]
+            G3[generate_streaming_logs.py]
+            G4[generate_amazon_delivery_iot.py]
+        end
     end
 
     subgraph Storage["Storage Layer  (pluggable via TS_BACKEND)"]
         F[ClickHouseBackend]
-        G[InfluxBackend]
+        I[InfluxBackend]
     end
 
     subgraph Databases["Databases  (Docker)"]
         H[(ClickHouse\nport 8123 / 9000)]
-        I[(InfluxDB\nport 8086)]
+        K[(InfluxDB\nport 8086)]
     end
 
     subgraph Observability
         J[Grafana\nport 3000]
     end
 
-    A -->|write / read| C & D & E
-    B -->|POST /points| C
+    A -->|write / read| C
+    A -->|write / read| D
+    A -->|write / read| E
+
     C --> F
-    C --> G
     D --> F
-    D --> G
     E --> F
-    E --> G
+    C --> I
+    D --> I
+    E --> I
+
+    G1 -->|direct insert| H
+    G2 -->|direct insert| H
+    G3 -->|direct insert| H
+    G4 -->|direct insert| H
+
     F -->|HTTP| H
-    G -->|HTTP| I
+    I -->|HTTP| K
     J -->|ClickHouse datasource\nHTTP port 8123| H
 ```
 
@@ -56,6 +72,8 @@ graph TD
 - `src/time_series_app/main.py` API entrypoint
 - `src/time_series_app/storage/` backend adapters
 - `docker-compose.yml` local DB services
+- `Dockerfile` image for `fastapi` and `data-generator` services
+- `scripts/bootstrap_clickhouse.sql` ClickHouse DDL for all source tables
 - `.env.example` environment template
 
 ## Quick Start
@@ -74,7 +92,25 @@ Then create the project environment and install dependencies:
 uv sync --group dev
 ```
 
-### 2) Start your database backend
+### 2) Start the containerized stack (recommended)
+
+Start everything (ClickHouse, FastAPI, all data generators, Grafana):
+
+```bash
+docker compose up -d --build clickhouse fastapi data-generator grafana
+```
+
+This starts:
+
+- `ts-fastapi` on <http://127.0.0.1:8000>
+- `ts-data-generator` to continuously generate all ClickHouse source data:
+  - infrastructure metrics (`time_series_points`)
+  - appointments (`appointments`)
+  - streaming logs (`streaming_app_logs`)
+  - Amazon freight IoT (`amazon_delivery_iot`)
+- `ts-grafana` on <http://localhost:3000>
+
+### 3) Optional: start services individually
 
 ClickHouse (default):
 
@@ -98,6 +134,10 @@ Open Grafana at <http://localhost:3000> and sign in with:
 - Password: `admin`
 
 The ClickHouse datasource is automatically provisioned as `ClickHouse`.
+The starter dashboard is also provisioned automatically:
+
+- `Amazon Delivery IoT Starter`
+- URL: <http://localhost:3000/d/amazon-delivery-iot-starter/amazon-delivery-iot-starter>
 
 > **Note:**
 > If you see a stray `default` line at the top of your `scripts/bootstrap_clickhouse.sql`, delete it. The file should start with:
@@ -136,7 +176,7 @@ Quick validation query in DBeaver SQL editor:
 SELECT currentUser(), currentDatabase(), version();
 ```
 
-### 3) Configure environment
+### 4) Configure environment (for local, non-container runs)
 
 ```bash
 cp .env.example .env
@@ -144,7 +184,7 @@ cp .env.example .env
 
 Set `TS_BACKEND=clickhouse` or `TS_BACKEND=influxdb` in `.env`.
 
-### 4) Run the API
+### 5) Run the API locally
 
 ```bash
 uv run uvicorn app:app --reload
@@ -152,7 +192,7 @@ uv run uvicorn app:app --reload
 
 API docs: <http://127.0.0.1:8000/docs>
 
-### 5) Run tests
+### 6) Run tests
 
 ```bash
 uv run pytest
@@ -164,7 +204,24 @@ uv run pytest
 - Add a dev dependency: `uv add --group dev <package>`
 - Update lockfile: `uv lock`
 
+## Full Shutdown / Reboot
+
+Full shutdown:
+
+```bash
+docker compose down --remove-orphans
+```
+
+Reboot full stack:
+
+```bash
+docker compose up -d --build
+```
+
 ## Continuous Data Generators
+
+When running with `docker compose up ... data-generator`, all generators below are already running continuously in the `ts-data-generator` container.
+Use the commands in this section when you want to run a specific generator manually.
 
 ### Time-Series (CPU / infrastructure metrics)
 
@@ -219,10 +276,97 @@ Example (high-throughput):
 uv run python scripts/generate_appointments.py --interval 0.5 --batch-size 20 --users 500
 ```
 
-**Table schema** (`default.appointments`):
+### Flink and Spark Application Logs
+
+Generates synthetic application logs for streaming jobs and writes them to
+the dedicated `default.streaming_app_logs` table.
+
+Run the generator:
+
+```bash
+uv run python scripts/generate_streaming_logs.py
+```
+
+Useful options:
+
+- `--interval 1.0` - seconds between writes
+- `--batch-size 10` - log events per iteration
+- `--flink-jobs 4` - number of synthetic Flink jobs
+- `--spark-apps 4` - number of synthetic Spark applications
+- `--region us-east` - region tag
+- `--seed 42` - optional seed for reproducible output
+
+Example:
+
+```bash
+uv run python scripts/generate_streaming_logs.py --interval 0.5 --batch-size 20 --flink-jobs 6 --spark-apps 8
+```
+
+Example query for Flink logs:
+
+```sql
+SELECT
+  log_level,
+  count() AS cnt
+FROM default.streaming_app_logs
+WHERE source = 'flink'
+GROUP BY log_level
+ORDER BY cnt DESC;
+```
+
+Example query for Spark logs:
+
+```sql
+SELECT
+  status,
+  avg(duration_ms) AS avg_duration_ms
+FROM default.streaming_app_logs
+WHERE source = 'spark'
+GROUP BY status
+ORDER BY avg_duration_ms DESC;
+```
+
+### Amazon Freight Delivery IoT
+
+Generates synthetic fleet telemetry and delivery lifecycle events and writes to
+the dedicated `default.amazon_delivery_iot` table.
+
+Run the generator:
+
+```bash
+uv run python scripts/generate_amazon_delivery_iot.py
+```
+
+Useful options:
+
+- `--interval 1.0` - seconds between writes
+- `--batch-size 8` - rows per iteration
+- `--deliveries 300` - synthetic delivery IDs
+- `--vehicles 120` - synthetic fleet vehicles
+- `--drivers 160` - synthetic drivers
+- `--routes 60` - synthetic route IDs
+- `--region us-east` - region
+- `--seed 42` - optional seed for reproducible output
+
+Example:
+
+```bash
+uv run python scripts/generate_amazon_delivery_iot.py --interval 0.5 --batch-size 20 --deliveries 1000 --vehicles 300 --drivers 400 --routes 180
+```
+
+Example query:
+
+```sql
+SELECT status, avg(eta_minutes) AS avg_eta, avg(delay_minutes) AS avg_delay, count() AS events
+FROM default.amazon_delivery_iot
+GROUP BY status
+ORDER BY events DESC;
+```
+
+**Appointments table schema** (`default.appointments`):
 
 | Column | Type | Description |
-|---|---|---|
+| --- | --- | --- |
 | `event_time` | `DateTime64(3)` | When the event was recorded |
 | `appointment_id` | `String` | UUID for the booking |
 | `user_id` | `String` | Synthetic user identifier |
@@ -269,6 +413,6 @@ curl "http://127.0.0.1:8000/series/cpu?limit=50"
 
 ## Notes
 
-- ClickHouse table is auto-created on app startup.
+- ClickHouse source tables are created via `scripts/bootstrap_clickhouse.sql` and generator startup checks.
 - InfluxDB bucket and token in docker-compose align with `.env.example` defaults.
 - This is a starter project; add auth, richer schema validation, and retention policies for production.
