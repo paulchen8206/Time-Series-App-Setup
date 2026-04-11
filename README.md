@@ -1,6 +1,6 @@
-# Time Series App (Python + ClickHouse/InfluxDB)
+# Time Series Data Pipeline Application (Python + Spark + ClickHouse/InfluxDB)
 
-A starter backend project for time-series ingestion and querying.
+A starter backend project for end-to-end time-series data pipeline application.
 
 ## Architecture
 
