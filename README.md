@@ -135,144 +135,108 @@ flowchart LR
 
 ## Stack
 
-- Python + FastAPI app
-- Backend pluggable via env var:
-  - ClickHouse (default)
-  - InfluxDB (optional)
+| Layer | Technology |
+|-------|-----------|
+| Time Series API | FastAPI (Python) |
+| Source System | Python data generators |
+| Transformation | Spark Structured Streaming |
+| Storage adapter | ClickHouseBackend / InfluxBackend (pluggable) |
+| Databases | ClickHouse 24.8, InfluxDB 2.7 (optional) |
+| Object Storage | MinIO |
+| Observability | Grafana 11.2 |
 
 ## Project Layout
 
-- `src/time_series_app/main.py` API entrypoint
-- `src/time_series_app/storage/` backend adapters
-- `docker-compose.yml` local DB services
-- `Dockerfile` image for `fastapi` (Time Series API Layer) and `data-generator` (Source System Layer) services
-- `Dockerfile.spark` image for the `spark-streaming` Transformation layer service
-- `scripts/bootstrap_clickhouse.sql` ClickHouse DDL for all source tables
-- `.env.example` environment template
+```
+src/time_series_app/
+  main.py               API entrypoint
+  storage/              pluggable backend adapters
+scripts/
+  bootstrap_clickhouse.sql   ClickHouse DDL
+  generate_time_series.py    infrastructure metrics generator
+  generate_appointments.py   booking events generator
+  generate_streaming_logs.py Flink/Spark logs → MinIO
+  generate_amazon_delivery_iot.py  IoT telemetry generator
+  spark_minio_to_clickhouse.py     Spark streaming job
+docker-compose.yml      full local platform
+Dockerfile              fastapi + data-generator image
+Dockerfile.spark        spark-streaming image
+```
 
 ## Quick Start
 
-### 1) Install dependencies with uv
-
-Install `uv` (macOS):
+### 1) Install dependencies
 
 ```bash
-brew install uv
-```
-
-Then create the project environment and install dependencies:
-
-```bash
+brew install uv        # macOS
 uv sync --group dev
 ```
 
-### 2) Start the containerized stack (recommended)
-
-Start everything (ClickHouse, MinIO, Time Series API Layer FastAPI, Source System layer generators, Transformation layer Spark ingestion, Grafana):
+### 2) Start the full stack
 
 ```bash
 docker compose up -d --build clickhouse minio fastapi data-generator spark-streaming grafana
 ```
 
-This starts:
+| Container | URL | Credentials |
+|-----------|-----|-------------|
+| `ts-fastapi` | <http://127.0.0.1:8000> | — |
+| `ts-minio` API | <http://localhost:9100> | `minioadmin` / `minioadmin` |
+| `ts-minio` Console | <http://localhost:9101> | `minioadmin` / `minioadmin` |
+| `ts-grafana` | <http://localhost:3000> | `admin` / `admin` |
 
-- `ts-fastapi` (Time Series API Layer) on <http://127.0.0.1:8000>
-- `ts-minio` object store:
-  - API: <http://localhost:9100>
-  - Console: <http://localhost:9101>
-  - Username: `minioadmin`
-  - Password: `minioadmin`
-- `ts-data-generator` (Source System layer) to continuously generate all ClickHouse source data:
-  - infrastructure metrics (`time_series_points`)
-  - appointments (`appointments`)
-  - streaming logs to MinIO bucket `streaming-logs` (`streaming_app_logs/` prefix)
-  - Amazon freight IoT (`amazon_delivery_iot`)
-- `ts-spark-streaming` (Transformation layer) to ingest MinIO log stream, transform, and sink into `default.streaming_app_logs`
-- `ts-grafana` on <http://localhost:3000>
+`ts-data-generator` continuously writes to all four source tables. `ts-spark-streaming` reads MinIO log objects and sinks to `streaming_app_logs`.
 
-### 3) Optional: start services individually
+### 3) Start services individually (optional)
 
-ClickHouse (default):
+**ClickHouse:**
 
 ```bash
 docker compose up -d clickhouse
-# If auth fails for default user, recreate the ClickHouse container:
+# force-recreate if auth fails
 docker compose rm -sf clickhouse && docker compose up -d clickhouse
-# If you need to manually create the table, use:
+# manual DDL bootstrap
 cat scripts/bootstrap_clickhouse.sql | docker exec -i ts-clickhouse clickhouse-client --multiquery
 ```
 
-Grafana (with ClickHouse datasource preconfigured):
+**Grafana** (datasource + dashboard pre-provisioned):
 
 ```bash
 docker compose up -d clickhouse grafana
 ```
 
-Open Grafana at <http://localhost:3000> and sign in with:
+Sign in at <http://localhost:3000> (`admin` / `admin`). The **ClickHouse** datasource and **Amazon Delivery IoT Starter** dashboard are provisioned automatically.
 
-- Username: `admin`
-- Password: `admin`
-
-The ClickHouse datasource is automatically provisioned as `ClickHouse`.
-The starter dashboard is also provisioned automatically:
-
-- `Amazon Delivery IoT Starter`
-- URL: <http://localhost:3000/d/amazon-delivery-iot-starter/amazon-delivery-iot-starter>
-
-> **Note:**
-> If you see a stray `default` line at the top of your `scripts/bootstrap_clickhouse.sql`, delete it. The file should start with:
->
-> ```sql
-> CREATE TABLE IF NOT EXISTS default.time_series_points (...)
-> ```
-
-InfluxDB:
+**InfluxDB** (optional profile):
 
 ```bash
 docker compose --profile influx up -d influxdb
 ```
 
-Optional: connect with DBeaver to view ClickHouse data.
+**DBeaver — ClickHouse connection:**
 
-HTTP driver (recommended):
-
-- Host: `localhost`
-- Port: `8123`
-- Database: `default`
-- Username: `default`
-- Password: *(empty)*
-
-Native driver (TCP):
-
-- Host: `localhost`
-- Port: `9000`
-- Database: `default`
-- Username: `default`
-- Password: *(empty)*
-
-Quick validation query in DBeaver SQL editor:
+| Field | HTTP (recommended) | Native TCP |
+|-------|--------------------|------------|
+| Host | `localhost` | `localhost` |
+| Port | `8123` | `9000` |
+| Database | `default` | `default` |
+| Username | `default` | `default` |
+| Password | *(empty)* | *(empty)* |
 
 ```sql
 SELECT currentUser(), currentDatabase(), version();
 ```
 
-### 4) Configure environment (for local, non-container runs)
+### 4) Local (non-container) runs
 
 ```bash
-cp .env.example .env
-```
-
-Set `TS_BACKEND=clickhouse` or `TS_BACKEND=influxdb` in `.env`.
-
-### 5) Run the API locally
-
-```bash
+cp .env.example .env   # set TS_BACKEND=clickhouse or influxdb
 uv run uvicorn app:app --reload
 ```
 
 API docs: <http://127.0.0.1:8000/docs>
 
-### 6) Run tests
+### 5) Run tests
 
 ```bash
 uv run pytest
@@ -280,193 +244,71 @@ uv run pytest
 
 ## Dependency Management
 
-- Add a dependency: `uv add <package>`
-- Add a dev dependency: `uv add --group dev <package>`
-- Update lockfile: `uv lock`
+```bash
+uv add <package>               # runtime dependency
+uv add --group dev <package>   # dev dependency
+uv lock                        # regenerate lockfile
+```
 
 ## Full Shutdown / Reboot
 
-Full shutdown:
-
 ```bash
-docker compose down --remove-orphans
+docker compose down --remove-orphans   # full shutdown
+docker compose up -d --build           # reboot
 ```
 
-Reboot full stack:
+## Data Generators
+
+All generators run automatically inside `ts-data-generator`. Use the commands below for standalone / manual runs.
+
+### Time-Series — CPU / Infrastructure Metrics
+
+Writes to `default.time_series_points`.
 
 ```bash
-docker compose up -d --build
+uv run python scripts/generate_time_series.py \
+  --measurement cpu --interval 0.5 --batch-size 20 --hosts 10
 ```
 
-## Continuous Data Generators
-
-When running with `docker compose up ... data-generator`, all generators below are already running continuously in the `ts-data-generator` container.
-Use the commands in this section when you want to run a specific generator manually.
-
-### Time-Series (CPU / infrastructure metrics)
-
-Writes synthetic infrastructure metrics to `default.time_series_points`:
-
-```bash
-uv run python scripts/generate_time_series.py
-```
-
-Useful options:
-
-- `--measurement cpu`
-- `--interval 1.0`
-- `--batch-size 5`
-- `--hosts 3`
-- `--region us-east`
-
-Example:
-
-```bash
-uv run python scripts/generate_time_series.py --measurement cpu --interval 0.5 --batch-size 20 --hosts 10
-```
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--measurement` | `cpu` | Measurement name |
+| `--interval` | `1.0` | Seconds between writes |
+| `--batch-size` | `5` | Rows per iteration |
+| `--hosts` | `3` | Synthetic host count |
+| `--region` | `us-east` | Region tag |
 
 ### Appointment Booking Events
 
-Mimics an online appointment booking application. Writes lifecycle events
-(`booked`, `cancelled`, `rescheduled`, `completed`, `no_show`) to the
-dedicated `default.appointments` table in ClickHouse.
-
-Bootstrap the table first (if not auto-created by the script):
+Writes lifecycle events (`booked`, `cancelled`, `rescheduled`, `completed`, `no_show`) to `default.appointments`.
 
 ```bash
-cat scripts/bootstrap_clickhouse.sql | docker exec -i ts-clickhouse clickhouse-client --multiquery
+uv run python scripts/generate_appointments.py \
+  --interval 0.5 --batch-size 20 --users 500
 ```
 
-Then run the generator:
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--interval` | `1.0` | Seconds between writes |
+| `--batch-size` | `5` | Events per iteration |
+| `--users` | `200` | Synthetic user pool size |
+| `--seed` | — | Seed for reproducible output |
 
-```bash
-uv run python scripts/generate_appointments.py
-```
-
-Useful options:
-
-- `--interval 1.0` — seconds between writes
-- `--batch-size 5` — events per iteration
-- `--users 200` — size of the synthetic user pool
-- `--seed 42` — optional seed for reproducible output
-
-Example (high-throughput):
-
-```bash
-uv run python scripts/generate_appointments.py --interval 0.5 --batch-size 20 --users 500
-```
-
-### Flink and Spark Application Logs
-
-Generates synthetic application logs for streaming jobs and writes JSON files
-to MinIO object storage (`streaming-logs/streaming_app_logs/...`). Spark
-Structured Streaming in the Transformation layer ingests those files and sinks transformed rows into the
-dedicated `default.streaming_app_logs` ClickHouse table.
-
-Run the generator:
-
-```bash
-uv run python scripts/generate_streaming_logs.py
-```
-
-Useful options:
-
-- `--interval 1.0` - seconds between writes
-- `--batch-size 10` - log events per iteration
-- `--flink-jobs 4` - number of synthetic Flink jobs
-- `--spark-apps 4` - number of synthetic Spark applications
-- `--region us-east` - region tag
-- `--minio-endpoint http://localhost:9100` - MinIO endpoint
-- `--minio-access-key minioadmin` - MinIO access key
-- `--minio-secret-key minioadmin` - MinIO secret key
-- `--bucket streaming-logs` - MinIO bucket name
-- `--prefix streaming_app_logs` - MinIO key prefix
-- `--seed 42` - optional seed for reproducible output
-
-Example:
-
-```bash
-uv run python scripts/generate_streaming_logs.py --interval 0.5 --batch-size 20 --flink-jobs 6 --spark-apps 8 --minio-endpoint http://localhost:9100 --minio-access-key minioadmin --minio-secret-key minioadmin --bucket streaming-logs --prefix streaming_app_logs
-```
-
-Example query for Flink logs:
-
-```sql
-SELECT
-  log_level,
-  count() AS cnt
-FROM default.streaming_app_logs
-WHERE source = 'flink'
-GROUP BY log_level
-ORDER BY cnt DESC;
-```
-
-Example query for Spark logs:
-
-```sql
-SELECT
-  status,
-  avg(duration_ms) AS avg_duration_ms
-FROM default.streaming_app_logs
-WHERE source = 'spark'
-GROUP BY status
-ORDER BY avg_duration_ms DESC;
-```
-
-### Amazon Freight Delivery IoT
-
-Generates synthetic fleet telemetry and delivery lifecycle events and writes to
-the dedicated `default.amazon_delivery_iot` table.
-
-Run the generator:
-
-```bash
-uv run python scripts/generate_amazon_delivery_iot.py
-```
-
-Useful options:
-
-- `--interval 1.0` - seconds between writes
-- `--batch-size 8` - rows per iteration
-- `--deliveries 300` - synthetic delivery IDs
-- `--vehicles 120` - synthetic fleet vehicles
-- `--drivers 160` - synthetic drivers
-- `--routes 60` - synthetic route IDs
-- `--region us-east` - region
-- `--seed 42` - optional seed for reproducible output
-
-Example:
-
-```bash
-uv run python scripts/generate_amazon_delivery_iot.py --interval 0.5 --batch-size 20 --deliveries 1000 --vehicles 300 --drivers 400 --routes 180
-```
-
-Example query:
-
-```sql
-SELECT status, avg(eta_minutes) AS avg_eta, avg(delay_minutes) AS avg_delay, count() AS events
-FROM default.amazon_delivery_iot
-GROUP BY status
-ORDER BY events DESC;
-```
-
-**Appointments table schema** (`default.appointments`):
+**Schema** (`default.appointments`):
 
 | Column | Type | Description |
-| --- | --- | --- |
-| `event_time` | `DateTime64(3)` | When the event was recorded |
-| `appointment_id` | `String` | UUID for the booking |
-| `user_id` | `String` | Synthetic user identifier |
-| `status` | `LowCardinality(String)` | `booked` / `cancelled` / `rescheduled` / `completed` / `no_show` |
-| `service` | `LowCardinality(String)` | `consultation` / `checkup` / `follow_up` / `vaccination` / `lab_test` |
-| `provider` | `String` | Assigned provider name |
+|--------|------|-------------|
+| `event_time` | `DateTime64(3)` | Event timestamp |
+| `appointment_id` | `String` | UUID |
+| `user_id` | `String` | Synthetic user |
+| `status` | `LowCardinality(String)` | `booked` · `cancelled` · `rescheduled` · `completed` · `no_show` |
+| `service` | `LowCardinality(String)` | `consultation` · `checkup` · `follow_up` · `vaccination` · `lab_test` |
+| `provider` | `String` | Assigned provider |
 | `location` | `LowCardinality(String)` | Clinic / branch / telehealth |
-| `channel` | `LowCardinality(String)` | `web` / `mobile_app` / `phone` / `walk_in` |
-| `scheduled_at` | `DateTime64(3)` | When the appointment is scheduled for |
-| `duration_min` | `UInt16` | Appointment duration in minutes |
+| `channel` | `LowCardinality(String)` | `web` · `mobile_app` · `phone` · `walk_in` |
+| `scheduled_at` | `DateTime64(3)` | Scheduled time |
+| `duration_min` | `UInt16` | Duration in minutes |
 | `wait_days` | `Int16` | Days from booking to appointment |
-
-Example query in DBeaver or Grafana:
 
 ```sql
 SELECT status, service, count() AS cnt
@@ -475,24 +317,85 @@ GROUP BY status, service
 ORDER BY cnt DESC;
 ```
 
-## Example Requests
+### Flink and Spark Application Logs
 
-Write points:
+Writes JSON log objects to MinIO (`streaming-logs/streaming_app_logs/`). The Transformation layer (`ts-spark-streaming`) reads the objects via S3A and sinks parsed rows to `default.streaming_app_logs`.
 
 ```bash
-curl -X POST "http://127.0.0.1:8000/points" \
-  -H "Content-Type: application/json" \
-  -d '[
-    {
-      "measurement": "cpu",
-      "timestamp": "2026-04-09T10:00:00Z",
-      "tags": {"host": "web-01", "region": "us-east"},
-      "fields": {"usage": 72.1, "cores": 8}
-    }
-  ]'
+uv run python scripts/generate_streaming_logs.py \
+  --interval 0.5 --batch-size 20 --flink-jobs 6 --spark-apps 8 \
+  --minio-endpoint http://localhost:9100 \
+  --minio-access-key minioadmin --minio-secret-key minioadmin \
+  --bucket streaming-logs --prefix streaming_app_logs
 ```
 
-Read points:
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--interval` | `1.0` | Seconds between writes |
+| `--batch-size` | `10` | Log events per iteration |
+| `--flink-jobs` | `4` | Synthetic Flink job count |
+| `--spark-apps` | `4` | Synthetic Spark app count |
+| `--region` | `us-east` | Region tag |
+| `--minio-endpoint` | | MinIO endpoint URL |
+| `--minio-access-key` | `minioadmin` | MinIO access key |
+| `--minio-secret-key` | `minioadmin` | MinIO secret key |
+| `--bucket` | `streaming-logs` | Target bucket |
+| `--prefix` | `streaming_app_logs` | Key prefix |
+| `--seed` | — | Seed for reproducible output |
+
+```sql
+-- Flink log level distribution
+SELECT log_level, count() AS cnt
+FROM default.streaming_app_logs
+WHERE source = 'flink'
+GROUP BY log_level ORDER BY cnt DESC;
+
+-- Spark average job duration
+SELECT status, avg(duration_ms) AS avg_ms
+FROM default.streaming_app_logs
+WHERE source = 'spark'
+GROUP BY status ORDER BY avg_ms DESC;
+```
+
+### Amazon Freight Delivery IoT
+
+Writes fleet telemetry and delivery lifecycle events to `default.amazon_delivery_iot`.
+
+```bash
+uv run python scripts/generate_amazon_delivery_iot.py \
+  --interval 0.5 --batch-size 20 --deliveries 1000 \
+  --vehicles 300 --drivers 400 --routes 180
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--interval` | `1.0` | Seconds between writes |
+| `--batch-size` | `8` | Rows per iteration |
+| `--deliveries` | `300` | Synthetic delivery IDs |
+| `--vehicles` | `120` | Fleet vehicle count |
+| `--drivers` | `160` | Synthetic driver count |
+| `--routes` | `60` | Synthetic route count |
+| `--region` | `us-east` | Region tag |
+| `--seed` | — | Seed for reproducible output |
+
+```sql
+SELECT status, avg(eta_minutes) AS avg_eta, avg(delay_minutes) AS avg_delay, count() AS events
+FROM default.amazon_delivery_iot
+GROUP BY status
+ORDER BY events DESC;
+```
+
+## API Reference
+
+**Write points:**
+
+```bash
+curl -X POST http://127.0.0.1:8000/points \
+  -H "Content-Type: application/json" \
+  -d '[{"measurement":"cpu","timestamp":"2026-04-09T10:00:00Z","tags":{"host":"web-01","region":"us-east"},"fields":{"usage":72.1,"cores":8}}]'
+```
+
+**Read points:**
 
 ```bash
 curl "http://127.0.0.1:8000/series/cpu?limit=50"
@@ -500,6 +403,6 @@ curl "http://127.0.0.1:8000/series/cpu?limit=50"
 
 ## Notes
 
-- ClickHouse source tables are created via `scripts/bootstrap_clickhouse.sql` and generator startup checks.
-- InfluxDB bucket and token in docker-compose align with `.env.example` defaults.
-- This is a starter project; add auth, richer schema validation, and retention policies for production.
+- ClickHouse tables are created automatically at generator startup and via `scripts/bootstrap_clickhouse.sql`.
+- InfluxDB token / org in `docker-compose.yml` match `.env.example` defaults.
+- For production: add authentication, schema validation, and data retention policies.
