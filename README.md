@@ -2,6 +2,48 @@
 
 A starter backend project for time-series ingestion and querying.
 
+## Architecture
+
+```mermaid
+graph TD
+    subgraph Clients
+        A[curl / HTTP client]
+        B[Data Generator\nscripts/generate_time_series.py]
+    end
+
+    subgraph API["FastAPI  (port 8000)"]
+        C[POST /points]
+        D[GET /series/:measurement]
+        E[GET /health]
+    end
+
+    subgraph Storage["Storage Layer  (pluggable via TS_BACKEND)"]
+        F[ClickHouseBackend]
+        G[InfluxBackend]
+    end
+
+    subgraph Databases["Databases  (Docker)"]
+        H[(ClickHouse\nport 8123 / 9000)]
+        I[(InfluxDB\nport 8086)]
+    end
+
+    subgraph Observability
+        J[Grafana\nport 3000]
+    end
+
+    A -->|write / read| C & D & E
+    B -->|POST /points| C
+    C --> F
+    C --> G
+    D --> F
+    D --> G
+    E --> F
+    E --> G
+    F -->|HTTP| H
+    G -->|HTTP| I
+    J -->|ClickHouse datasource\nHTTP port 8123| H
+```
+
 ## Stack
 
 - Python + FastAPI app
@@ -43,6 +85,19 @@ docker compose rm -sf clickhouse && docker compose up -d clickhouse
 # If you need to manually create the table, use:
 cat scripts/bootstrap_clickhouse.sql | docker exec -i ts-clickhouse clickhouse-client --multiquery
 ```
+
+Grafana (with ClickHouse datasource preconfigured):
+
+```bash
+docker compose up -d clickhouse grafana
+```
+
+Open Grafana at <http://localhost:3000> and sign in with:
+
+- Username: `admin`
+- Password: `admin`
+
+The ClickHouse datasource is automatically provisioned as `ClickHouse`.
 
 > **Note:**
 > If you see a stray `default` line at the top of your `scripts/bootstrap_clickhouse.sql`, delete it. The file should start with:

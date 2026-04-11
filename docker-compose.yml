@@ -13,6 +13,21 @@ services:
     volumes:
       - clickhouse_data:/var/lib/clickhouse
 
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: ts-grafana
+    depends_on:
+      - clickhouse
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+
   influxdb:
     image: influxdb:2.7
     container_name: ts-influxdb
@@ -31,4 +46,5 @@ services:
 
 volumes:
   clickhouse_data:
+  grafana_data:
   influxdb_data:
